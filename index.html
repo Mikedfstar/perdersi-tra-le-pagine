@@ -1,0 +1,129 @@
+<!doctype html><html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Perdersi tra le pagine</title><link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#1f4d5c"><link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#eef0ec;--card:#fff;--ink:#17231f;--mut:#56645f;--cloth:#1f4d5c;--on:#fff;--gold:#b9822a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#121917;--card:#1c2623;--ink:#e8ede9;--mut:#9fb0a9;--cloth:#7fb8c6;--on:#10201f;--gold:#e0b056;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding:0 14px 96px}
+h1{font:700 1.7rem Georgia,serif;margin:18px 0 10px}
+input,button{font:inherit;color:inherit;border:1px solid var(--mut);border-radius:8px;padding:10px 12px;background:var(--card)}
+input{width:100%}button{cursor:pointer}.main{background:var(--cloth);border-color:var(--cloth);color:var(--on);font-weight:600}
+nav{display:flex;gap:4px;margin:10px 0;overflow-x:auto}nav button{border:0;background:none;border-bottom:3px solid transparent;border-radius:0}
+nav button[aria-pressed=true]{border-color:var(--gold);font-weight:700}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:0 12px}
+.book{border:0;background:none;padding:14px 0 8px;display:flex;flex-direction:column;justify-content:flex-end;text-align:left;border-radius:0;border-bottom:6px solid var(--gold)}
+.cov{aspect-ratio:2/3;width:100%;object-fit:cover;background:var(--cloth);color:var(--on);border-radius:2px 6px 6px 2px;display:flex;align-items:center;justify-content:center;padding:6px;font:.85rem Georgia,serif;text-align:center;overflow:hidden}
+.book small{color:var(--mut);height:2.9em;overflow:hidden;margin-top:6px}
+footer{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:12px;background:var(--bg);padding-bottom:calc(12px + env(safe-area-inset-bottom))}footer button{flex:1}
+dialog{width:min(94vw,440px);border:0;border-radius:14px;background:var(--card);color:var(--ink);padding:18px}dialog::backdrop{background:#000a}
+dialog>*+*,#res>*{margin-top:10px}dialog button{width:100%}video{width:100%;border-radius:8px}dialog .cov{width:110px;margin-inline:auto}
+#res button{text-align:left}.tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:28px}
+</style></head><body>
+<h1>Perdersi tra le pagine</h1>
+<input id="q" type="search" placeholder="Cerca tra i tuoi libri" aria-label="Cerca tra i tuoi libri">
+<nav id="nav"></nav><div id="grid"></div>
+<div class="tools"><button id="exp">Esporta backup</button><button id="imp">Ripristina backup</button><input id="file" type="file" accept=".json,application/json" hidden></div>
+<footer><button class="main" id="scan">Scansiona codice</button><button id="add">Cerca o scrivi</button></footer>
+<dialog id="dlg"></dialog>
+<script>
+const $=s=>document.querySelector(s),dlg=$('#dlg');
+const esc=s=>String(s||'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const safe=u=>/^(https:|data:image\/)/.test(u||'')?u:'';
+let books=[],tab='lib',db,stop=()=>{};
+const TABS={lib:['Libreria',b=>b.list=='lib'],read:['Letti',b=>b.read],wish:['Wishlist',b=>b.list=='wish'],fav:['Preferiti',b=>b.fav]};
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function load(){
+  const o=indexedDB.open('libreria',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');
+  const d=await req(o);books=await req(d.transaction('kv').objectStore('kv').get('books'))||[];db=d;
+  navigator.storage?.persist?.();render();
+}
+function save(){
+  if(!db)return alert('Archivio non disponibile: la modifica non è stata salvata.');
+  const t=db.transaction('kv','readwrite');t.objectStore('kv').put(books,'books');
+  t.onerror=t.onabort=()=>alert('Salvataggio non riuscito. Controlla lo spazio sul telefono.');render();
+}
+const cover=b=>safe(b.cover)?`<img class="cov" src="${esc(b.cover)}" alt="">`:`<span class="cov">${esc(b.title)}</span>`;
+function render(){
+  $('#nav').innerHTML=Object.entries(TABS).map(([k,[n,f]])=>`<button data-t="${k}" aria-pressed="${k==tab}">${n} ${books.filter(f).length}</button>`).join('');
+  const q=$('#q').value.toLowerCase();
+  const l=books.filter(TABS[tab][1]).filter(b=>(b.title+' '+b.author).toLowerCase().includes(q));
+  $('#grid').innerHTML=l.map(b=>`<button class="book" data-id="${esc(b.id)}">${cover(b)}<small>${b.fav?'★ ':''}${b.read?'✓ ':''}${esc(b.title)}</small></button>`).join('')||'<p>Nessun libro qui. Scansiona un codice o cerca un titolo.</p>';
+}
+function show(html){stop();dlg.innerHTML=html+'<button data-x>Chiudi</button>';dlg.querySelector('[data-x]').onclick=()=>dlg.close();if(!dlg.open)dlg.showModal()}
+dlg.onclose=()=>stop();
+const on=(id,f)=>dlg.querySelector('#'+id).onclick=f;
+
+const json=async u=>{const r=await fetch(u);if(!r.ok)throw r.status;return r.json()};
+const G='https://www.googleapis.com/books/v1/volumes?maxResults=8&q=';
+const fromG=j=>(j.items||[]).map(({volumeInfo:v})=>({title:v.title,author:(v.authors||[]).join(', '),cover:(v.imageLinks?.thumbnail||'').replace('http:','https:'),isbn:v.industryIdentifiers?.find(i=>i.type=='ISBN_13')?.identifier||''}));
+async function find(q,isbn){
+  let fail=0,r=[];
+  try{r=fromG(await json(G+encodeURIComponent(isbn?'isbn:'+isbn:q)))}catch{fail++}
+  if(!r.length)try{
+    if(isbn){const v=(await json(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`))['ISBN:'+isbn];
+      if(v)r=[{title:v.title,author:(v.authors||[]).map(a=>a.name).join(', '),cover:v.cover?.medium}]}
+    else r=(await json('https://openlibrary.org/search.json?limit=8&q='+encodeURIComponent(q))).docs.map(d=>({title:d.title,author:(d.author_name||[]).join(', '),cover:d.cover_i?`https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`:''}));
+  }catch{fail++}
+  if(isbn)r=r.map(b=>({...b,isbn}));
+  return{r,fail:!r.length&&fail};
+}
+
+function edit(b){
+  const old=books.find(x=>x.id==b.id);let pic=b.cover||'';
+  show(`<div id="pv">${cover(b)}</div><input id="t" placeholder="Titolo" value="${esc(b.title)}"><input id="a" placeholder="Autore" value="${esc(b.author)}">
+  <label>Foto della copertina<input id="ph" type="file" accept="image/*" capture="environment"></label>
+  ${old?`<button id="rd">${old.read?'✓ Letto':'Segna come letto'}</button><button id="fv">${old.fav?'★ Preferito':'☆ Aggiungi ai preferiti'}</button>`:''}
+  <button class="main" id="l">${old?.list=='wish'?'Ce l’ho: sposta in libreria':'Salva in libreria'}</button><button id="w">Salva in wishlist</button>${old?'<button id="del">Elimina</button>':''}`);
+  const val=()=>({...b,title:dlg.querySelector('#t').value.trim(),author:dlg.querySelector('#a').value.trim(),cover:pic});
+  const put=(extra,keep)=>{const n={...val(),...extra};if(!n.title)return alert('Scrivi il titolo.');
+    if(!old&&n.isbn&&books.some(x=>x.isbn==n.isbn)&&!confirm('Questo ISBN c’è già. Aggiungo una seconda copia?'))return;
+    books=old?books.map(x=>x.id==n.id?n:x):[{...n,id:Date.now().toString(36)},...books];save();keep?edit(n):dlg.close()};
+  on('l',()=>put({list:'lib'}));on('w',()=>put({list:'wish'}));
+  if(old){on('rd',()=>put({read:!old.read},1));on('fv',()=>put({fav:!old.fav},1));
+    on('del',()=>{if(confirm('Eliminare questo libro?')){books=books.filter(x=>x.id!=b.id);save();dlg.close()}})}
+  dlg.querySelector('#ph').onchange=async e=>{if(!e.target.files[0])return;
+    const i=await createImageBitmap(e.target.files[0]),c=document.createElement('canvas');c.width=300;c.height=i.height*300/i.width;
+    c.getContext('2d').drawImage(i,0,0,c.width,c.height);pic=c.toDataURL('image/jpeg',.75);dlg.querySelector('#pv').innerHTML=cover({...val()})};
+}
+function results({r,fail},blank){
+  if(!r.length){alert(fail?'Ricerca non riuscita (connessione o limite del servizio). Puoi completare i dati a mano.':'Libro non trovato. Completa i dati a mano.');return edit(blank)}
+  if(blank.isbn)return edit(r[0]);
+  show('<div id="res">'+r.map((b,i)=>`<button data-i="${i}"><b>${esc(b.title)}</b><br>${esc(b.author)}</button>`).join('')+'</div>');
+  dlg.querySelectorAll('[data-i]').forEach(e=>e.onclick=()=>edit(r[e.dataset.i]));
+}
+async function byIsbn(isbn){show('<p>Cerco il libro…</p>');results(await find('',isbn),{isbn,title:'',author:''})}
+function search(){
+  show('<input id="s" placeholder="Titolo, autore o ISBN"><button class="main" id="go">Cerca</button><button id="man">Scrivi a mano</button>');
+  on('man',()=>edit({title:'',author:''}));
+  on('go',async()=>{const q=dlg.querySelector('#s').value.trim();if(!q)return;const n=q.replace(/[- ]/g,'');
+    if(/^(\d{13}|\d{9}[\dXx])$/.test(n))return byIsbn(n);show('<p>Cerco…</p>');results(await find(q),{title:q,author:''})});
+}
+async function scan(){
+  show('<video id="v" playsinline muted></video><p id="m">Inquadra il codice a barre sul retro del libro.</p>');
+  const v=dlg.querySelector('#v'),m=dlg.querySelector('#m');let live=true,stream,reader;
+  stop=()=>{live=false;reader?.reset();stream?.getTracks().forEach(t=>t.stop());stop=()=>{}};
+  const hit=c=>{if(live&&/^97[89]\d{10}$/.test(c)){stop();navigator.vibrate?.(80);byIsbn(c)}};
+  const cam={video:{facingMode:'environment'}};
+  try{
+    if('BarcodeDetector' in window&&(await BarcodeDetector.getSupportedFormats()).includes('ean_13')){
+      const d=new BarcodeDetector({formats:['ean_13']});const s=await navigator.mediaDevices.getUserMedia(cam);
+      if(!live)return s.getTracks().forEach(t=>t.stop());stream=s;v.srcObject=s;await v.play();
+      (async function tick(){if(!live)return;try{(await d.detect(v)).forEach(x=>hit(x.rawValue))}catch{}setTimeout(tick,200)})();
+    }else{
+      if(!window.ZXing)await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';s.onload=ok;s.onerror=no;document.head.append(s)});
+      if(!live)return;reader=new ZXing.BrowserMultiFormatReader();
+      await reader.decodeFromConstraints(cam,v,r=>r&&hit(r.getText()));if(!live)reader.reset();
+    }
+  }catch{if(live)m.textContent='Fotocamera non disponibile. Controlla i permessi del sito, oppure chiudi e scrivi l’ISBN in “Cerca o scrivi”.'}
+}
+$('#scan').onclick=scan;$('#add').onclick=search;$('#q').oninput=render;
+$('#nav').onclick=e=>{const t=e.target.dataset.t;if(t){tab=t;render()}};
+$('#grid').onclick=e=>{const b=e.target.closest('[data-id]');if(b)edit(books.find(x=>x.id==b.dataset.id))};
+$('#exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(books)],{type:'application/json'}));a.download=`perdersi-tra-le-pagine-${new Date().toISOString().slice(0,10)}.json`;a.click()};
+$('#imp').onclick=()=>$('#file').click();
+$('#file').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
+  const n=d.filter(b=>b&&b.id&&typeof b.title=='string'&&!books.some(x=>x.id==b.id)).map(b=>({...b,author:b.author||''}));
+  books=books.concat(n);save();alert(n.length+' libri ripristinati.')}catch{alert('File di backup non valido.')}e.target.value=''};
+render();load().catch(()=>alert('Impossibile aprire l’archivio del telefono.'));
+navigator.serviceWorker?.register('sw.js');
+</script></body></html>
