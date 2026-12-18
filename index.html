@@ -53,28 +53,32 @@ function show(html){stop();dlg.innerHTML=html+'<button data-x>Chiudi</button>';d
 dlg.onclose=()=>stop();
 const on=(id,f)=>dlg.querySelector('#'+id).onclick=f;
 
-const json=async u=>{const r=await fetch(u);if(!r.ok)throw r.status;return r.json()};
+const json=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(10000)});if(!r.ok)throw r.status;return r.json()};
 const G='https://www.googleapis.com/books/v1/volumes?maxResults=8&q=';
 const fromG=j=>(j.items||[]).map(({volumeInfo:v})=>({title:v.title,author:(v.authors||[]).join(', '),cover:(v.imageLinks?.thumbnail||'').replace('http:','https:'),isbn:v.industryIdentifiers?.find(i=>i.type=='ISBN_13')?.identifier||''}));
 async function find(q,isbn){
-  let fail=0,r=[];
-  try{r=fromG(await json(G+encodeURIComponent(isbn?'isbn:'+isbn:q)))}catch{fail++}
-  if(!r.length)try{
-    if(isbn){const v=(await json(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`))['ISBN:'+isbn];
-      if(v)r=[{title:v.title,author:(v.authors||[]).map(a=>a.name).join(', '),cover:v.cover?.medium}]}
-    else r=(await json('https://openlibrary.org/search.json?limit=8&q='+encodeURIComponent(q))).docs.map(d=>({title:d.title,author:(d.author_name||[]).join(', '),cover:d.cover_i?`https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`:''}));
-  }catch{fail++}
-  if(isbn)r=r.map(b=>({...b,isbn}));
-  return{r,fail:!r.length&&fail};
+  const log=[];let r=[];
+  const step=async(n,f)=>{if(r.length)return;try{r=await f();log.push(n+': '+(r.length?'trovato':'nessun risultato'))}catch(e){log.push(n+': errore '+(e.message||e))}};
+  if(isbn){
+    await step('Google Books',async()=>fromG(await json(G+'isbn:'+isbn)));
+    await step('Google Books (testo)',async()=>fromG(await json(G+isbn)));
+    await step('Open Library',async()=>{const v=(await json(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`))['ISBN:'+isbn];
+      return v?[{title:v.title,author:(v.authors||[]).map(a=>a.name).join(', '),cover:v.cover?.medium}]:[]});
+    r=r.map(b=>({...b,isbn}));
+  }else{
+    await step('Google Books',async()=>fromG(await json(G+encodeURIComponent(q))));
+    await step('Open Library',async()=>(await json('https://openlibrary.org/search.json?limit=8&q='+encodeURIComponent(q))).docs.map(d=>({title:d.title,author:(d.author_name||[]).join(', '),cover:d.cover_i?`https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`:''})));
+  }
+  return{r,log};
 }
 
 function edit(b){
   const old=books.find(x=>x.id==b.id);let pic=b.cover||'';
-  show(`<div id="pv">${cover(b)}</div><input id="t" placeholder="Titolo" value="${esc(b.title)}"><input id="a" placeholder="Autore" value="${esc(b.author)}">
+  show(`<div id="pv">${cover(b)}</div><input id="t" placeholder="Titolo" value="${esc(b.title)}"><input id="a" placeholder="Autore" value="${esc(b.author)}"><input id="i" placeholder="ISBN" inputmode="numeric" value="${esc(b.isbn)}">
   <label>Foto della copertina<input id="ph" type="file" accept="image/*" capture="environment"></label>
   ${old?`<button id="rd">${old.read?'✓ Letto':'Segna come letto'}</button><button id="fv">${old.fav?'★ Preferito':'☆ Aggiungi ai preferiti'}</button>`:''}
   <button class="main" id="l">${old?.list=='wish'?'Ce l’ho: sposta in libreria':'Salva in libreria'}</button><button id="w">Salva in wishlist</button>${old?'<button id="del">Elimina</button>':''}`);
-  const val=()=>({...b,title:dlg.querySelector('#t').value.trim(),author:dlg.querySelector('#a').value.trim(),cover:pic});
+  const val=()=>({...b,title:dlg.querySelector('#t').value.trim(),author:dlg.querySelector('#a').value.trim(),isbn:dlg.querySelector('#i').value.replace(/[- ]/g,''),cover:pic});
   const put=(extra,keep)=>{const n={...val(),...extra};if(!n.title)return alert('Scrivi il titolo.');
     if(!old&&n.isbn&&books.some(x=>x.isbn==n.isbn)&&!confirm('Questo ISBN c’è già. Aggiungo una seconda copia?'))return;
     books=old?books.map(x=>x.id==n.id?n:x):[{...n,id:Date.now().toString(36)},...books];save();keep?edit(n):dlg.close()};
@@ -85,13 +89,14 @@ function edit(b){
     const i=await createImageBitmap(e.target.files[0]),c=document.createElement('canvas');c.width=300;c.height=i.height*300/i.width;
     c.getContext('2d').drawImage(i,0,0,c.width,c.height);pic=c.toDataURL('image/jpeg',.75);dlg.querySelector('#pv').innerHTML=cover({...val()})};
 }
-function results({r,fail},blank){
-  if(!r.length){alert(fail?'Ricerca non riuscita (connessione o limite del servizio). Puoi completare i dati a mano.':'Libro non trovato. Completa i dati a mano.');return edit(blank)}
+function results({r,log},blank){
+  if(!r.length){show(`<p><b>${blank.isbn?'ISBN '+esc(blank.isbn)+': non trovato':'Nessun risultato'}</b></p><p>${log.map(esc).join('<br>')}</p><button class="main" id="man">Completa a mano</button>${blank.isbn?'<button id="again">Riprova</button>':''}`);
+    on('man',()=>edit(blank));if(blank.isbn)on('again',()=>byIsbn(blank.isbn));return}
   if(blank.isbn)return edit(r[0]);
   show('<div id="res">'+r.map((b,i)=>`<button data-i="${i}"><b>${esc(b.title)}</b><br>${esc(b.author)}</button>`).join('')+'</div>');
   dlg.querySelectorAll('[data-i]').forEach(e=>e.onclick=()=>edit(r[e.dataset.i]));
 }
-async function byIsbn(isbn){show('<p>Cerco il libro…</p>');results(await find('',isbn),{isbn,title:'',author:''})}
+async function byIsbn(isbn){show('<p>ISBN '+esc(isbn)+'<br>Cerco il libro…</p>');results(await find('',isbn),{isbn,title:'',author:''})}
 function search(){
   show('<input id="s" placeholder="Titolo, autore o ISBN"><button class="main" id="go">Cerca</button><button id="man">Scrivi a mano</button>');
   on('man',()=>edit({title:'',author:''}));
@@ -102,7 +107,8 @@ async function scan(){
   show('<video id="v" playsinline muted></video><p id="m">Inquadra il codice a barre sul retro del libro.</p>');
   const v=dlg.querySelector('#v'),m=dlg.querySelector('#m');let live=true,stream,reader;
   stop=()=>{live=false;reader?.reset();stream?.getTracks().forEach(t=>t.stop());stop=()=>{}};
-  const hit=c=>{if(live&&/^97[89]\d{10}$/.test(c)){stop();navigator.vibrate?.(80);byIsbn(c)}};
+  let last='',n=0;const ok13=c=>/^97[89]\d{10}$/.test(c)&&[...c].reduce((t,d,i)=>t+d*(i%2?3:1),0)%10==0;
+  const hit=c=>{if(!live)return;m.textContent='Letto: '+c;if(!ok13(c))return;n=c==last?n+1:1;last=c;if(n>=2){stop();navigator.vibrate?.(80);byIsbn(c)}};
   const cam={video:{facingMode:'environment'}};
   try{
     if('BarcodeDetector' in window&&(await BarcodeDetector.getSupportedFormats()).includes('ean_13')){
